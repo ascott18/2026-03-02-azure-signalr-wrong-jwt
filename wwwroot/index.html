@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Azure SignalR JWT Repro</title>
+    <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@10.0.0/dist/browser/signalr.min.js" integrity="sha256-EN12gUIeRjilWjNnporA6sGXO+G0RxuRsbniMGuwsFA=" crossorigin="anonymous"></script>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; }
+    #log { background: #111; color: #0f0; font-family: monospace; font-size: 13px;
+           padding: 1rem; height: 400px; overflow-y: auto; border-radius: 6px; }
+    .log-error { color: #f44; }
+    .log-warn  { color: #fa0; }
+    button { margin: .5rem .25rem; padding: .4rem 1rem; }
+  </style>
+</head>
+<body>
+
+<h1>Azure SignalR – Wrong JWT on Reconnect Repro</h1>
+<strong>Steps:</strong>
+<ol>
+  <li>Click <em>Connect</em>.</li>
+  <li>Open DevTools → Network → set <em>Offline</em>.</li>
+  <li>Wait 30–60 s.</li>
+  <li>Go back <em>Online</em>.</li>
+  <li>Watch the log – the client sends an Azure-audienced JWT to the <strong>app server's</strong>
+      <code>/myhub/negotiate</code>, which gets rejected with 401.</li>
+</ol>
+
+<div>
+  <button id="btnConnect">Connect</button>
+  <button id="btnPing">Ping</button>
+  <button id="btnDisconnect">Disconnect</button>
+</div>
+
+<div id="log"></div>
+
+<script>
+  const logEl = document.getElementById("log");
+
+  function log(msg, cls) {
+    const d = document.createElement("div");
+    d.textContent = `[${new Date().toISOString()}] ${msg}`;
+    if (cls) d.className = cls;
+    logEl.appendChild(d);
+    logEl.scrollTop = logEl.scrollHeight;
+    console.log(msg);
+  }
+
+  let connection = null;
+
+  document.getElementById("btnConnect").addEventListener("click", () => {
+    if (connection) {
+      log("Already have a connection object – stop first.", "log-warn");
+      return;
+    }
+
+    connection = new signalR.HubConnectionBuilder()
+      .withUrl("/myhub")
+      .withAutomaticReconnect({
+        nextRetryDelayInMilliseconds(ctx) {
+          return 2000;
+        },
+      })
+      .configureLogging({
+        log(level, msg) { level >= 2 && log(`[SignalR] ${msg}`, level >= signalR.LogLevel.Error ? "log-error" : level >= signalR.LogLevel.Warning ? "log-warn" : undefined); }
+      })
+      .build();
+
+    connection.on("Welcome", (msg) => log(`Server says: ${msg}`));
+    connection.on("Pong",    (msg) => log(`Pong: ${msg}`));
+
+    connection.onreconnecting((err) => {
+      log(`Reconnecting… ${err ?? ""}`, "log-warn");
+    });
+
+    connection.onreconnected((connectionId) => {
+      log(`Reconnected! New connectionId=${connectionId}`);
+    });
+
+    connection.onclose((err) => {
+      log(`Connection closed. ${err ?? ""}`, "log-error");
+      connection = null;
+    });
+
+    log("Starting connection…");
+    connection.start()
+      .then(() => log(`Connected! connectionId=${connection.connectionId}`))
+      .catch((err) => {
+        log(`Connection failed: ${err}`, "log-error");
+        connection = null;
+      });
+  });
+
+  document.getElementById("btnPing").addEventListener("click", () => {
+    if (!connection) { log("Not connected.", "log-warn"); return; }
+    connection.invoke("Ping", "hello " + Date.now())
+      .catch((err) => log(`Ping error: ${err}`, "log-error"));
+  });
+
+  document.getElementById("btnDisconnect").addEventListener("click", () => {
+    if (!connection) { log("Not connected.", "log-warn"); return; }
+    connection.stop();
+  });
+</script>
+
+</body>
+</html>
